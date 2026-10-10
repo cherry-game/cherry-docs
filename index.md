@@ -16,7 +16,7 @@ hero:
 
 features:
   - title: 组件管理
-    details: 基于组件的方式进行功能组合，统一管理所有组件的生命周期。可自定义组件，方便灵活扩展。支持集群模式和单机模式。
+    details: 基于组件的方式组合功能，统一管理所有组件的生命周期。可自定义组件，方便灵活扩展。支持集群模式和单机模式。
     link: core/component
 
   - title: 通信&集群
@@ -28,7 +28,7 @@ features:
     link: core/actor-model
 
   - title: 连接器
-    details: 组件化方式构建网络连接器，框架自带Tcp、WebSocket、Http Server。
+    details: 组件化方式构建网络连接器，框架自带Tcp、WebSocket。HTTP服务由gin组件提供。
     link: core/connector
 
   - title: 网络数据包
@@ -39,11 +39,11 @@ features:
     details: 可根据多个开发、运行环境进行参数配置，配置文件支持多文件拆分、组合。
     link: core/profile
 
-  - title: 自定义组件
-    details: 框架自带cron、data-config、etcd、gin、gorm等组件。也可根据需求自定义组件。
-    link: core/component
+  - title: 内置组件
+    details: 框架自带cron、data-config、gin、gorm、mongo、etcd、gops等组件。也可根据需求自定义组件。
+    link: core/cron
 
-  - title:  参考示例
-    details: 单节点示例、多节点示例，一键启动，方便快速了解框架。
+  - title: 参考示例
+    details: 单节点聊天室、多节点集群、接入数据库，一键启动，方便快速了解框架。
     link: examples/demo-chat
 ---
