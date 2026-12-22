@@ -1,8 +1,18 @@
 # 扩展包
 
-`extend/` 下是框架自带的工具库。它们不依赖框架主体，可以单独使用。这里按实用程度分组介绍，重点包给出完整 API。
+`extend/` 下是框架自带的 21 个工具库。它们不依赖框架主体，可以单独使用。这里按实用程度分组介绍，重点包给出完整 API。
 
 包名前缀统一为 `cherryXxx`，import 时建议起短别名。
+
+| 分类 | 包 |
+|------|-----|
+| **时间** | [`time_wheel`（分层时间轮，专题介绍见[时间轮](/advanced/time-wheel)）](/advanced/time-wheel)、`time`（时间辅助、时区/偏移） |
+| **ID 生成** | `snowflake`（分布式唯一 ID）、`nuid`（短唯一串） |
+| **数据处理** | `compress`（zlib）、`crypto`（MD5、CRC32、Base64）、`gob`、`json` |
+| **集合** | `map`、`slice`、`queue`、`string` |
+| **基础设施** | `file`、`http`（GET/POST/PostJSON）、`net`、`sync`（限流器、WaitGroup）、`utils`（Try 安全调用） |
+| **反射** | `reflect`、`mapstructure`、`regex`（带缓存） |
+| **编码** | `base58` |
 
 ## 时间 — extend/time
 
@@ -66,7 +76,7 @@ now.AddDays(1); now.SubHours(2); now.AddMonths(1)
 import ctimeWheel "github.com/cherry-game/cherry/extend/time_wheel"
 ```
 
-5 层分级时间轮，tick 驱动。Actor 系统的[定时器](/core/actor-model#定时器)就建立在它之上。
+5 层分级时间轮（256 + 4×64 槽位），单驱动 goroutine、MPSC 无锁提交；Actor 系统的[定时器](/core/actor-model#定时器)就建立在它之上。
 
 ```go
 // 创建（tick 小于 1ms 会回落到 10ms）
@@ -76,46 +86,28 @@ tw := ctimeWheel.NewTimeWheelWithHint(10*time.Millisecond, 1024) // 预分配，
 tw.Start()
 defer tw.Stop() // 停止后不可重启
 
-// 周期性定时器
-timer := tw.AddTimer(5*time.Second, func() {
-	// 每 5 秒
-}, false)
-
-// 一次性
+// 周期性定时器 / 一次性定时器
+timer := tw.AddTimer(5*time.Second, fn, false)
 tw.AddTimer(1*time.Second, fn, true)
 
-// 按调度规则
+// 按调度规则（EverySchedule / FixedDateSchedule / 自定义 Scheduler）
 tw.AddScheduleTimer(&ctimeWheel.FixedDateSchedule{
 	Hour: 4, Minute: 0, Second: 0,
-}, func() {
-	// 每天 04:00:00
-})
+}, fn)
 
 // 动态改变下次间隔
 timer.SetNext(func() time.Duration {
 	return time.Duration(rand.Intn(10)) * time.Second
 })
 
+timer.Stop()             // 立即取消
 tw.RemoveTimer(timer.ID())
 ```
 
-内置调度器：
+内置调度器：`EverySchedule{Interval}`（固定间隔）、`FixedDateSchedule{Hour, Minute, Second}`（固定时刻）；也可以实现 `Scheduler` 接口（`Next(time.Time) time.Time`）自定义。
 
-| 类型 | 说明 |
-|------|------|
-| `EverySchedule{Interval}` | 固定间隔 |
-| `FixedDateSchedule{Hour, Minute, Second}` | 每天固定时刻 |
-
-也可以实现 `Scheduler` 接口自定义：
-
-```go
-type Scheduler interface {
-	Next(time.Time) time.Time
-}
-```
-
-::: warning Timer 句柄非并发安全
-`Timer` 的 `Start` / `Stop` / `SetNext` 需要同一个 goroutine 驱动。业务层一般不用直接操作它——用 Actor 的 `Timer()` 门面更安全，回调会回到 Actor 自己的 goroutine。
+::: tip 完整介绍见[时间轮专题](/advanced/time-wheel)
+架构与槽位几何、延迟上限（2^32 ticks）、`Timer` 句柄并发约定、`SetNext` 语义、与 Actor 定时器的关系及注意事项见 [时间轮（extend/time_wheel）](/advanced/time-wheel)。业务定时任务优先使用 Actor 的 `p.Timer()`，回调会回到 Actor 自己的 goroutine 执行。
 :::
 
 ## 雪花 ID — extend/snowflake
@@ -231,15 +223,28 @@ ccrypto.Base64DecodeBytes(s)  // ([]byte, error)
 ```go
 cstring.IsBlank(s); cstring.IsNotBlank(s)
 
-// 带默认值的安全转换
-v, ok := cstring.ToInt("123")     // 第二返回值表示成功与否
-v := cstring.ToIntD("abc", 100)   // 失败返回默认值 100
-cstring.ToInt32D / ToInt64D / ToUintD
+// 带默认值的安全转换（第二返回值表示成功与否）
+v, ok := cstring.ToInt("123")
+v := cstring.ToIntD("abc", 100) // 失败返回默认值 100
+
+cstring.ToInt32 / ToInt32D / ToInt64 / ToInt64D
+cstring.ToUint / ToUintD
+// v1.8.1 新增
+cstring.ToUint32 / ToUint32D
+cstring.ToUint64 / ToUint64D
+cstring.ToBool / ToBoolD
+cstring.ToFloat32 / ToFloat32D
+cstring.ToFloat64 / ToFloat64D
 
 cstring.ToString(anyValue)
 cstring.CutLastString(text, "/", ":")
 cstring.SplitIndex(s, ",", 2)
 ```
+
+v1.8.1 补充说明：
+
+- `ToString` 支持 `int8` / `int16` / `uint8` / `uint16` / `float32` / `float64` / `bool` 等更多类型；`uint` / `uint32` / `uint64` 改用 `strconv.FormatUint`，修复了此前转 `int` 可能溢出的问题
+- `SplitIndex` 传入负数 `index` 时返回 `"", false`（此前会 panic）
 
 ### slice — 切片操作
 

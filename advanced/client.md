@@ -176,7 +176,7 @@ pomelo.on("onKick", function (reason) {
 });
 ```
 
-服务端触发踢人的入口：`Agent.Kick(reason, closed)`、`Actor.KickUID`。
+服务端触发踢人的入口：`Agent.Kick(reason, closed)`；跨网关顶号由业务 Actor 调用 `pomelo.GetAgentWithUID(uid)` 找到本网关的连接后再 `agent.Kick(...)`（参考 `examples/demo_cluster` 的 `ActorKick`）。
 
 ::: warning 断线不等于被踢
 心跳超时、网络异常导致的断开**不会**发 Kick 包。只有服务端主动调用 Kick 才会。所以断线重连逻辑和被踢逻辑要分开处理。
@@ -227,17 +227,33 @@ c.On("onMessage", func(msg *pomeloMessage.Message) {
 
 `OnMessageFn` 的签名是 `func(msg *pomeloMessage.Message)`，route 和 body 从 `msg` 上取。
 
-默认序列化是 **protobuf**，可以用 `WithSerializer` 改成 JSON：
+默认配置：序列化 **protobuf**、心跳 **30 秒**、请求超时 **10 秒**、返回错误时断开连接（`WithErrorBreak`）。可用选项改成 JSON 等：
 
 ```go
 c := pomeloClient.New(
-	pomeloClient.WithSerializer(cserializer.NewJSON()),
-	pomeloClient.WithHeartbeat(30*time.Second),
+	pomeloClient.WithSerializer(cserializer.NewJSON()), // 服务端也要用 JSON
+	pomeloClient.WithHeartbeat(30),                     // 单位：秒（int）
 	pomeloClient.WithRequestTimeout(10*time.Second),
 )
 ```
 
 内部会自动完成握手、建立字典、维护心跳。参考用法见 `examples/demo_cluster/robot_client`。
+
+## 兼容的客户端 SDK
+
+兼容 Pomelo 协议的客户端均可接入 Cherry，社区常用实现：
+
+| 平台 | 客户端 |
+|------|--------|
+| **Unity3D** | [YMoonRiver/Pomelo_UnityWebSocket](https://github.com/YMoonRiver/Pomelo_UnityWebSocket-2.7.0)、[NetEase/pomelo-unityclient](https://github.com/NetEase/pomelo-unityclient) |
+| **Cocos2d-x** | [NetEase/pomelo-cocos2dchat](https://github.com/NetEase/pomelo-cocos2dchat) |
+| **JavaScript** | [pomelonode/pomelo-jsclient-websocket](https://github.com/pomelonode/pomelo-jsclient-websocket) |
+| **C** | [topfreegames/libpitaya](https://github.com/topfreegames/libpitaya)、[NetEase/libpomelo](https://github.com/NetEase/libpomelo) |
+| **iOS** | [NetEase/pomelo-iosclient](https://github.com/NetEase/pomelo-iosclient) |
+| **Android / Java** | [NetEase/pomelo-androidclient](https://github.com/NetEase/pomelo-androidclient) |
+| **微信** | [wangsijie/pomelo-weixin-client](https://github.com/wangsijie/pomelo-weixin-client) |
+
+协议格式参考：[Pomelo 协议规范](/advanced/pomelo-protocol)、[NetEase/pomelo 通信协议 wiki](https://github.com/NetEase/pomelo/wiki/Communication-Protocol)。
 
 ## 常见问题
 

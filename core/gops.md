@@ -4,6 +4,8 @@
 
 ## 安装
 
+当前组件版本 **v1.8.1**（依赖 cherry v1.8.1、Go >= 1.26）。
+
 ```bash
 go get github.com/cherry-game/components/gops@latest
 ```

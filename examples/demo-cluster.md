@@ -15,7 +15,8 @@
 
 ## 要求
 
-- Go >= 1.24
+- Go >= 1.26
+- cherry v1.8.x、components v1.8.x
 - nats.io >= 2.0
 
 ## 获取代码
@@ -64,7 +65,8 @@ cd examples
 客户端 ──① GET /login ─────────────▶ web      换取 token
        ◀──── token, 区服列表 ───────
 
-客户端 ──② tcp/ws 连接 ────────────▶ gate     建 Agent + 子 actor(sid)
+客户端 ──② tcp/ws 连接 ────────────▶ gate     建 Agent + 独立 Agent Actor(sid)
+                                               路径 = gc-gate-1.<sid>
        ── gate.user.login(token) ─▶ gate     ActorAgent.login()
                                               校验 token → 向 center 换 uid → Bind
        ◀──── LoginResponse ────────
@@ -274,15 +276,30 @@ demo_cluster/
 | `:10010` | WebSocket | H5 客户端 |
 | `:10011` | TCP | 压测机器人 |
 
-每条客户端连接会创建一个子 Actor：
+解析器使用 `pomelo.NewGate(app)`，协议参数通过 `gate.Command()` 设置；每条客户端连接创建一个**独立的 Agent Actor**（`actorID = sid`，路径 `gc-gate-1.<sid>`）：
 
 ```go
-agentActor.SetOnNewAgent(func(newAgent *pomelo.Agent) {
-	childActor := &ActorAgent{}
-	newAgent.AddOnClose(childActor.onSessionClose)
-	agentActor.Child().Create(newAgent.SID(), childActor) // actorID == sid
+gate := pomelo.NewGate(app)
+
+gate.Command().SetHeartbeat(60 * time.Second)
+gate.Command().SetWriteBacklog(64)
+gate.Command().SetReadMaxPacketSize(1 << 20)
+gate.Command().SetWriteMaxPacketSize(1 << 20)
+gate.Command().SetOnDataRoute(onPomeloDataRoute)
+
+gate.AddConnector(cconnector.NewTCP(":10011")) // 压测机器人
+gate.AddConnector(cconnector.NewWS(app.Address())) // H5 客户端
+
+// 工厂函数在 agent.Run() 之前同步调用，注册 AddOnClose 只能放在这里
+gate.SetNewAgentFunc(func(agent *pomelo.Agent) cfacade.IActorHandler {
+	return NewActorAgent(agent)
 })
+app.SetNetParser(gate)
 ```
+
+`ActorAgent` 嵌入 `pomelo.AgentActor`（默认已处理 `response` / `push` / `kick`），补充了 `login` / `setSession` / `closeAgent`；连接关闭时 `onSessionClose` 自投递 `closeAgent`，在 Actor 自己的 goroutine 中清理并 `Exit()`。
+
+跨网关顶号由一个额外的 `ActorKick` 完成：每个网关注册 `ActorKick`（actorID `playerKick`），其它网关通过 `Call` 把被顶掉的 uid 发过来，它用 `pomelo.GetAgentWithUID(uid)` 找到本网关的连接后 `agent.Kick(...)`。旧版把通知发给对端解析器 Actor（`节点id.user`）的写法已不再适用。
 
 跨节点路由由 `onPomeloDataRoute` 完成——如果目标节点类型不是自己，就通过 NATS 投递：
 
@@ -337,9 +354,9 @@ Discovery().ListByType("center")
 
 ### check_center 组件
 
-一个自定义组件，作用是**等 center 就绪后再让本节点继续启动**。
+一个自定义组件（嵌入 `cfacade.ComponentBase`，组件名 `run_check_component`），作用是**等 center 就绪后再让本节点继续启动**。
 
-从 v1.6.x 起，它改为后台协程每 2 秒轮询一次 `rpcCenter.Ping`，而不是在 `Init` 里同步等待——同步等待会和发现服务注册互相阻塞，导致死锁。
+它在 `OnRunning()` 里启动一个后台协程，每 2 秒轮询一次 `rpcCenter.Ping`，而不是在 `Init` 里同步等待——nats 发现服务的 client 在应用进入 Running 状态后（`OnRunning` 阶段）才开始注册心跳，在 `Init` 里等待 center 会和发现服务注册互相阻塞；`OnStop()` 关闭 stop 通道让轮询协程立即退出。
 
 ## 常用问题
 
@@ -349,7 +366,7 @@ Discovery().ListByType("center")
 | `center node connect fail` | center 或 NATS 没启动，或启动顺序不对 |
 | 集群互相发现不了 | master 必须**最先**启动 |
 | `bind: Only one usage of each socket address` | 8081 被占用，多半是 demo_chat 还在跑 |
-| `go build -race` 报 DATA RACE | 框架 v1.6.8 内部的两处已知竞争（`Application.Running()` 的非原子读、`Member.LastAt` 的无锁写），不在示例代码里 |
+| `go build -race` 报 DATA RACE | v1.8.x 已修复早期 `Application.Running()` 非原子读、`Member.LastAt` 无锁写等竞争；如仍出现请检查业务代码里的并发访问 |
 
 ## 下一步
 

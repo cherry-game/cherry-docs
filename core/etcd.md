@@ -4,11 +4,15 @@
 
 ## 安装
 
+当前组件版本 **v1.8.1**，依赖 cherry v1.8.1、Go >= 1.26。
+
 ```bash
 go get github.com/cherry-game/components/etcd@latest
 ```
 
 ## 注册组件
+
+etcd 是独立模块，不会自动注册；必须在 `Application.Startup()` 之前手工注册：
 
 ```go
 import (
@@ -20,14 +24,14 @@ import (
 func main() {
 	app := cherry.Configure("./config/profile.json", "game-1", false, cherry.Cluster)
 
-	// 把 etcd 注册为发现服务实现
+	// 把 etcd 发现服务实现注册到框架
 	cherryDiscovery.Register(cherryETCD.New())
 
 	app.Startup()
 }
 ```
 
-或者通过 builder 指定：
+也可以使用 builder 方法（内部同样调用 `cherryDiscovery.Register`）：
 
 ```go
 app := cherry.Configure(path, nodeID, false, cherry.Cluster)
@@ -35,7 +39,7 @@ app.SetDiscovery(cherryETCD.New())
 app.Startup()
 ```
 
-`Startup()` 会根据 `cluster.discovery.mode` 的值，从注册表里查出对应的实现。
+`Startup()` 会根据 `cluster.discovery.mode` 的值，从注册表里查出对应的实现；设为 `etcd` 才会选到本组件。
 
 ## 配置
 
@@ -64,15 +68,13 @@ app.Startup()
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `end_points` | string | — | etcd 端点，**多个用英文逗号分隔** |
-| `prefix` | string | `cherry` | etcd namespace 前缀 |
+| `prefix` | string | `cherry` | etcd 命名空间前缀 |
 | `ttl` | int | `3` | lease TTL（秒） |
 | `dial_timeout_second` | int | `1` | 连接超时（秒） |
-| `op_timeout` | int | `5` | Grant / Put / Get 操作超时（秒） |
-| `retry_wait` | int | `3` | 断线重连间隔（秒） |
+| `op_timeout` | int | `5` | Grant / Put / Get 等操作超时（秒） |
+| `retry_wait` | int | `3` | 断线重连的轮询间隔（秒） |
 | `user` | string | `""` | etcd 用户名 |
 | `password` | string | `""` | etcd 密码 |
-
-节点在 etcd 中的 key 格式为 `/cherry/node/<nodeID>`。
 
 ::: warning 旧版配置字段已废弃
 如果你从早期版本升级，注意这几个字段**当前代码完全不读取**，写在配置里不会生效，应当删除：
@@ -81,6 +83,16 @@ app.Startup()
 - ~~`dial_keep_alive_time`~~ → 已移除
 - ~~`dial_keep_alive_timeout`~~ → 已移除
 :::
+
+节点在 etcd 中的 key 为 `prefix` 命名空间下的 `/cherry/node/<nodeID>`；value 是成员对象的 JSON（`nodeID`、`nodeType`、`settings`、`heartbeatTimeout`，不包含地址字段）。
+
+## 运行机制
+
+- `Init()`：读取 `cluster.etcd` 配置，构建 etcd 客户端（只构建一次，之后断线重连复用），并把本节点加入本地成员表
+- `OnRunning()`：启动后台 `runLoop`，轮询建立会话：申请 lease → 写入自身成员（`Put` + lease）→ 拉取已存在成员快照并合并本地表 → 从快照 revision + 1 开始 watch
+- keepalive 通道断开或 watch 异常时取消当前 session，等待下一次轮询重连；重连后的快照会补齐断线期间错过的成员变化
+- `UpdateSetting(s)`：先更新本地成员并通知本地 listener，在存在有效 lease 时把最新成员同步写入 etcd；没有会话时只保留本地副本，等重新注册时一并写入
+- `OnStop()`：取消后台循环并等待清理完成：删除 etcd 中的自身 key → 取消 session → 关闭客户端
 
 ## 使用发现服务
 
@@ -125,11 +137,6 @@ discovery.OnRemoveMember(func(member cfacade.IMember) {
 需要部署 etcd v3 集群：
 
 - `go.etcd.io/etcd/client/v3` v3.5.9
+- Go >= 1.26
 
 etcd 客户端的连接只在 `Init()` 时构建一次，后续断线重连复用同一连接。
-
-::: warning 版本兼容性
-本组件的 `go.mod` 中锁定的是 `github.com/cherry-game/cherry v1.5.0`，其 `Init()` 调用了 `ComponentDefault.InitFields()`。该方法在 cherry **v1.6.0 起已被移除**，因此本组件当前**无法**与 v1.6.x 及以上版本的框架一起编译。
-
-在组件跟进适配之前，使用 etcd 发现服务的节点需要把框架版本固定在 v1.5.0，或改用 [nats 模式](/core/cluster#nats-模式)。
-:::

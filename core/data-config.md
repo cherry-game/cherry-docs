@@ -38,7 +38,7 @@ func main() {
 ```
 
 ::: tip 注意构造函数名
-是 `New()` 而不是 `NewComponent()`，注册到框架用 `app.Register(...)` 而不是 `cherry.RegisterComponent(...)`（后者已不存在）。
+是 `New()` 而不是 `NewComponent()`，注册到框架用 `app.Register(...)` 而不是 `cherry.RegisterComponent(...)`（后者已不存在）。组件名常量为 `cherryDataConfig.Name`（`"data_config_component"`）。
 :::
 
 ## 配置
@@ -197,23 +197,32 @@ cherryDataConfig.RegisterSource(&MySource{})
 
 ```go
 type IDataParser interface {
-	TypeName() string
-	Unmarshal(data []byte, v any) error
+	TypeName() string                           // 注册名称
+	Unmarshal(text []byte, v interface{}) error // 文件格式解析器
 }
 
 type IDataSource interface {
-	Name() string
-	Init(cfg IDataConfig)
+	Name() string                                            // 数据源名称
+	Init(dataConfig IDataConfig)                             // 初始化
+	ReadBytes(configName string) (data []byte, err error)    // 读取配表原始字节
+	OnChange(fn ConfigChangeFn)                              // 数据变更回调（热更新）
+	Stop()                                                   // 停止
 }
+
+type ConfigChangeFn func(configName string, data []byte)
 ```
 
+`IDataConfig` 提供 `Register(configFile ...IConfig)`、`GetBytes(configName string)`、`GetParser()`、`GetDataSource()` 给数据源使用。
+
 然后在配置里把 `parser` 或 `data_source` 指向你注册的名字即可。
+
+组件生命周期：`Init()` 读取 `data_config` 配置、初始化数据源与解析器并加载已注册的 `IConfig`（包括 `OnLoad` 与 `OnAfterLoad`）；`OnStop()` 停止数据源。
 
 ## API
 
 | 方法 | 说明 |
 |------|------|
-| `New() *Component` | 创建组件 |
+| `New() *Component` | 创建组件（实现 `IComponentHandler`） |
 | `Register(configs ...IConfig)` | 注册配表结构体 |
 | `GetIConfig(name string) IConfig` | 按名字取配表对象 |
 | `GetBytes(configName string) ([]byte, bool)` | 取配表原始字节 |

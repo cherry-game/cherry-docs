@@ -10,7 +10,8 @@
 
 ## 要求
 
-- Go >= 1.24
+- Go >= 1.26
+- cherry v1.8.x、components v1.8.x
 - MySQL
 
 ## 准备数据库

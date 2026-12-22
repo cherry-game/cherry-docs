@@ -146,6 +146,7 @@ logger.Infof("这条日志走 game_log 配置")
 | `max_age` | int | `7` | 轮转文件保留天数 |
 | `time_format` | string | `15:04:05.000` | 时间戳 layout |
 | `print_caller` | bool | `true` | 输出调用位置 file:line |
+| `print_function` | bool | `true` | 输出调用函数名（v1.8.x 起裁剪为短名，如 `actor.(*System).callWaitSameNode` 只保留最后一段符号名） |
 | `rotation_time` | int | `86400` | 轮转间隔，单位**秒** |
 | `file_link_path` | string | `logs/debug.log` | 指向当前日志的软链接 |
 | `file_path_format` | string | `logs/debug_%Y%m%d%H%M.log` | 轮转文件命名，strftime 语法 |
@@ -183,6 +184,10 @@ manager := clog.NewManager()
 lg := manager.GetOrCreateLogger("my_log", zap.AddCallerSkip(1))
 ```
 
+::: tip 调用函数名裁剪
+开启 `print_function` 时，框架在日志进入 encoder 前把调用者函数名裁剪为最后的符号段（例如 `github.com/cherry-game/cherry.(*Application).Startup` → `Startup`），泛型实例化（带 `[...]`）的符号也能正确裁剪；`print_caller` 的 `file:line` 不受影响。
+:::
+
 包级的 `defaultManager` 就是这么一个实例。需要隔离的场景（单元测试、一个进程多个 Application）可以自建 `Manager`。
 
 还可以注册 `Wrapper` 在构建时包裹日志 core，用于采样、过滤或埋点：
@@ -197,6 +202,7 @@ clog.RegisterWrapper(myWrapper)
 |------|------|
 | `NewLogger(name, opts...)` | 按名字创建 / 获取 logger |
 | `SetFileNameVar(key, value)` | 设置文件名变量（`%nodetype` / `%nodeid`） |
+| `DefaultLogger` | 当前默认 logger（`SetNodeLogger` 会替换） |
 | `SetCommonField(key, value)` | 追加公共字段 |
 | `SetCommonFields(map)` | 批量追加公共字段 |
 | `Flush()` | 刷出缓冲 |

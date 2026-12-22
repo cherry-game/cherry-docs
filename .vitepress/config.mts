@@ -47,6 +47,7 @@ export default defineConfig({
         collapsed: false,
         items: [
           { text: '组件管理', link: '/core/component' },
+          { text: '生命周期', link: '/core/lifecycle' },
           { text: '通信&集群', link: '/core/cluster' },
           { text: 'Actor模型', link: '/core/actor-model' },
           { text: '连接器', link: '/core/connector' },
@@ -77,7 +78,9 @@ export default defineConfig({
           { text: '日志系统', link: '/advanced/logger' },
           { text: '错误码', link: '/advanced/error-code' },
           { text: '扩展包', link: '/advanced/extend' },
-          { text: '版本迁移指南', link: '/advanced/migration' }
+          { text: '时间轮', link: '/advanced/time-wheel' },
+          { text: '版本迁移指南', link: '/advanced/migration' },
+          { text: '更新日志', link: '/advanced/changelog' }
         ]
       }
     ],

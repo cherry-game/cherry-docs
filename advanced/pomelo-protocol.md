@@ -127,17 +127,17 @@ flag(1 字节，必需) + message id(0~5 字节，可选) + route(0~255 字节�
 
 ### flag 标志位
 
-flag 只用到了低 4 位：
-
 ```
- bit:  7 6 5 4   3 2 1   0
-      ────────   ─────   ─────
-      保留       消息类型  route 压缩标志
+ bit:  7 6   5      4       3 2 1    0
+      ───   ───    ───     ─────    ─────
+      保留  错误   zlib压缩  消息类型  route 压缩标志
 ```
 
-- **消息类型**：占第 2–4 位，现有 4 类
-- **route 压缩标志**：最低位，`0` = 未压缩，`1` = 压缩
-- 两部分相互独立
+- **route 压缩标志**（bit 0）：`0` = 未压缩，`1` = 压缩
+- **消息类型**（bit 1–3）：现有 4 类
+- **data 段压缩**（bit 4，`GZIPMask=0x10`）：由 `SetDataCompression` 开启，实际使用 zlib 压缩（`extend/compress.DeflateData`），且仅当压缩后更小时才采用
+- **错误响应**（bit 5，`ErrorMask=0x20`）：response 是否为错误响应
+- bit 6–7 保留
 
 ### 消息类型与结构
 
@@ -165,7 +165,7 @@ flag 只用到了低 4 位：
 
 | 掩码 | 含义 |
 |------|------|
-| `0x10` | data 段 gzip 压缩，由 `SetDataCompression` 开启 |
+| `0x10` | data 段 zlib 压缩，由 `SetDataCompression` 开启 |
 | `0x20` | response 是错误响应 |
 
 ## 与规范实现的差异
@@ -181,7 +181,7 @@ Cherry 的实现遵循了 pomelo 规范的主体，但在几处做了简化或�
 | 心跳超时倍数 | 2 倍间隔 | 服务端按 **1 倍**判定（客户端仍按 2 倍） |
 | message 层 protobuf 压缩 | 有 | **未实现**，用序列化器整体替代 |
 | route 最大长度 | 文档写 256B | 实际 **255B**（1 字节长度字段） |
-| 最大包长 | 2^24 | `1<<24`，可通过 `SetReadMaxPacketSize` / `SetWriteMaxPacketSize` 覆盖 |
+| 最大包长 | 2^24 | `1<<24`，可通过 `Gate.Command().SetReadMaxPacketSize` / `SetWriteMaxPacketSize` 覆盖 |
 
 ::: warning 心跳超时这点最容易被坑
 规范说服务端不会因心跳超时断开，但 Cherry 的实现**会断**。默认心跳 60 秒，服务端超过 60 秒没收到心跳就关连接。
@@ -191,15 +191,20 @@ Cherry 的实现遵循了 pomelo 规范的主体，但在几处做了简化或�
 
 ## 服务端配置入口
 
-```go
-agentActor := pomelo.NewActor("user")
+v1.8.x 起协议配置挂在 `Gate.Command()` 上，**必须在 `Gate.Load()`（启动时自动执行）之前完成**：
 
-agentActor.SetHeartbeat(30 * time.Second)      // 心跳间隔，默认 60s
-agentActor.SetDictionary(myDict)                // route 压缩字典
-agentActor.SetDataCompression(true)             // 开启 data 段 gzip
-agentActor.SetSysData("key", "value")           // 追加自定义 sys 字段
-agentActor.SetReadMaxPacketSize(1 << 20)        // 读包上限
-agentActor.SetWriteMaxPacketSize(1 << 20)       // 写包上限
+```go
+gate := pomelo.NewGate(app)
+
+gate.Command().SetHeartbeat(30 * time.Second)    // 心跳间隔，默认 60s
+gate.Command().SetDictionary(myDict)              // route 压缩字典
+gate.Command().SetDataCompression(true)           // 开启 data 段 zlib 压缩
+gate.Command().SetSysData("key", "value")         // 追加/覆盖自定义 sys 字段
+gate.Command().SetReadMaxPacketSize(1 << 20)      // 读包上限（默认 16MB）
+gate.Command().SetWriteMaxPacketSize(1 << 20)     // 写包上限（默认 16MB）
+gate.Command().SetOnDataRoute(onDataRoute)        // 数据消息路由回调
+gate.AddConnector(cconnector.NewWS(":34590"))
+app.SetNetParser(gate)
 ```
 
 ::: tip 心跳间隔小于 1 秒会被兜底

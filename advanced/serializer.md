@@ -142,10 +142,22 @@ protobuf 消息不用像 pomelo 原版那样在握手时下发 proto 定义，�
 ## 跨节点消息用的是另一套
 
 ::: warning 别混淆
-节点之间传的 `ClusterPacket` **不使用 `ISerializer`**，而是固定用 protobuf 序列化的 proto 消息。`ISerializer` 只管 ClusterPacket **内部的业务参数**。
+节点之间传的 `ClusterPacket` **不使用 `ISerializer`**，而是由 `facade.IMessageCodec` 编解码；默认实现 `net/message/codec.ProtobufCodec` 固定用 protobuf 序列化 `ClusterPacket`。`ISerializer` 只管 ClusterPacket **内部的业务参数**（以及客户端消息的 body）。
 
 所以即使你把序列化器改成 JSON，节点间通信的报文格式也不变。
 :::
+
+`v1.8.x` 起消息编解码已抽象成接口，集群组件（`net/cluster`）可通过 `SetMessageCodec` 在 `Init` 前替换默认的 `ProtobufCodec`：
+
+```go
+type IMessageCodec interface {
+	Name() string
+	Marshal(msg *Message) ([]byte, error)
+	Unmarshal(data []byte, msg *Message) error
+}
+```
+
+具体字段见[网络数据包 - 跨节点报文](/core/net-packet#跨节点报文)。
 
 ## 客户端必须对齐
 

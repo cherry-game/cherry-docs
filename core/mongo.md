@@ -4,6 +4,8 @@
 
 ## 安装
 
+当前组件版本 **v1.8.1**（依赖 cherry v1.8.1、Go >= 1.26）。
+
 ```bash
 go get github.com/cherry-game/components/mongo@latest
 ```
@@ -148,4 +150,4 @@ mdb, err := cherryMongo.CreateDatabase("mongodb://localhost:27017", "test")
 collection := mdb.Collection("numbers")
 ```
 
-可运行示例见 [mongo_test.go](https://github.com/cherry-game/components/blob/master/mongo/mongo_test.go)。
+可运行示例见 [component_test.go](https://github.com/cherry-game/components/blob/master/mongo/component_test.go)。

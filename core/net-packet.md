@@ -9,7 +9,7 @@
 
 ## Pomelo 协议
 
-Pomelo 协议是框架的默认方案，浏览器端可以直接使用 `pomelo-client` SDK。
+Pomelo 协议是框架的默认方案，浏览器端可以直接使用 `pomelo-client` SDK。v1.8.x 起前端入口是 `pomelo.NewGate(app)`，它负责协议配置、连接器与每连接 Agent Actor 的装配，本身不是 Actor。
 
 ### 报文结构
 
@@ -35,12 +35,13 @@ Pomelo 协议是框架的默认方案，浏览器端可以直接使用 `pomelo-c
 
 ### 包大小限制
 
-默认读写上限都是 16MB，可以按需调整：
+默认读写上限都是 16MB，通过 `Gate.Command()` 在 `Gate.Load()` 之前按需调整：
 
 ```go
-agentActor := pomelo.NewActor("user")
-agentActor.SetReadMaxPacketSize(1 << 20)  // 读上限 1MB
-agentActor.SetWriteMaxPacketSize(1 << 20) // 写上限 1MB
+gate := pomelo.NewGate(app)
+
+gate.Command().SetReadMaxPacketSize(1 << 20)  // 读上限 1MB
+gate.Command().SetWriteMaxPacketSize(1 << 20) // 写上限 1MB
 ```
 
 传入 `<= 0` 会回落到默认值 16MB。超出上限时读/写都会返回 `PacketSizeExceed` 错误。
@@ -49,28 +50,76 @@ agentActor.SetWriteMaxPacketSize(1 << 20) // 写上限 1MB
 上调上限等于放大了单个连接的攻击面。如果客户端可能发送超大包，建议**调小**而不是保留默认的 16MB。
 :::
 
-### 解析器配置
+### Gate 与协议配置（Command）
 
-`pomelo.Actor` 提供的配置方法：
+`Gate` 实现 `facade.INetParser`：
+
+```go
+type INetParser interface {
+	Load()                             // 注册协议 Agent Actor，绑定连接器 OnConnect
+	AddConnector(connector IConnector) // 挂载连接器
+	Connectors() []IConnector          // 返回已挂载的连接器
+}
+```
+
+Gate 自身的方法：
 
 | 方法 | 说明 |
 |------|------|
+| `pomelo.NewGate(app)` | 创建前端（`app` 不能为 nil） |
 | `AddConnector(conn)` | 挂载连接器，可挂多个 |
-| `SetSerializer(...)` | 消息序列化方式 |
-| `SetDictionary(...)` | 设置路由字典（路由字符串压缩） |
-| `SetDataCompression(...)` | 开启数据压缩 |
-| `SetWriteBacklog(n)` | 写缓冲队列长度 |
-| `SetHeartbeat(d)` | 心跳间隔 |
-| `SetSysData(...)` | 握手时下发的系统参数 |
-| `SetOnNewAgent(fn)` | 新连接建立回调 |
-| `SetOnDataRoute(fn)` | 数据路由回调 |
-| `SetOnPacket(fn)` | 收到包的回调 |
-| `SetReadMaxPacketSize(size)` | 读包大小上限 |
-| `SetWriteMaxPacketSize(size)` | 写包大小上限 |
+| `SetNewAgentFunc(fn)` | 自定义每连接 Actor 工厂（默认返回 `pomelo.NewAgentActor(agent)`） |
+| `Command()` | 取得 `*Command` 协议配置 |
+| `SetCommand(cmd)` | 用预配置的 `Command` 替换默认实例（必须由 `NewCommand()` 创建） |
+
+`Command` 由 `NewCommand()` 构造，**所有配置必须在 `Gate.Load()`（启动时自动调用）之前完成**，运行期视为不可变：
+
+| 方法 | 默认 | 说明 |
+|------|------|------|
+| `SetHeartbeat(d)` | 60s | 心跳间隔（握手时通过 `sys.heartbeat` 下发）；小于 1 秒回落为 60s |
+| `SetWriteBacklog(n)` | 64 | 写缓冲与待发队列长度 |
+| `SetReadMaxPacketSize(size)` | 16MB | 读包大小上限；`<=0` 回落默认值 |
+| `SetWriteMaxPacketSize(size)` | 16MB | 写包大小上限；`<=0` 回落默认值 |
+| `SetDictionary(dict)` | 空 | 路由压缩字典（`map[string]uint16`） |
+| `SetDataCompression(bool)` | false | 开启/关闭 data 段 zlib 压缩 |
+| `SetSysData(key, val)` | — | 追加/覆盖握手响应 `sys` 字段 |
+| `SetData(key, val)` | — | 仅当 `sys` 中该 key 不存在时写入（`Init` 用它填充 `heartbeat` / `dict` / `serializer`） |
+| `SetOnDataRoute(fn)` | `DefaultDataRoute` | 数据消息路由回调 |
+| `SetOnPacket(typ, fn)` | 内置处理 | 替换某类包的处理器 |
+| `SetOnPacketFunc()` | — | 安装默认包处理器（`Load` 时自动调用） |
+| `SetHandshakeBytes()` / `SetHeartbeatBytes()` | — | 预编码握手/心跳包（`Load` 时自动调用） |
+| `EncodePacket` / `EncodeMessage` / `DecodeMessage` | — | 低层编解码辅助 |
+
+### 每连接 Agent Actor
+
+`Gate` 每接受一条连接：
+
+1. 生成唯一 `sid`，创建 `Agent`（`agentPath = {nodeID}.{sid}`）
+2. 调用 `SetNewAgentFunc` 工厂得到本连接的 Actor handler（默认 `pomelo.NewAgentActor(agent)`）
+3. 以 `sid` 为 actorID 创建独立 Actor，路径为 `{nodeID}.{sid}`
+4. 绑定 sid 查找表并启动 Agent 的读写协程
+
+默认的 `pomelo.AgentActor` 注册了 `response` / `push` / `kick` 三个下发处理函数。业务通常嵌入它来扩展连接级逻辑：
+
+```go
+type myAgentActor struct {
+	pomelo.AgentActor
+}
+
+gate.SetNewAgentFunc(func(agent *pomelo.Agent) cfacade.IActorHandler {
+	a := &myAgentActor{AgentActor: *pomelo.NewAgentActor(agent)}
+	agent.AddOnClose(a.onClose) // 只能在 agent.Run() 之前（即工厂函数内）注册
+	return a
+})
+```
+
+::: warning 连接关闭后业务负责回收连接 Actor
+`Agent.AddOnClose` 回调运行在连接的写协程上，只能做「向 Actor 投递消息」这类轻量动作。v1.8.x 约定：框架不会自动退出连接对应的 Agent Actor，业务应在断线回调里向自己的 Actor 发消息，在 Actor 的 goroutine 里完成清理并调用 `Exit()`。
+:::
 
 ### 消息路由
 
-Pomelo 的路由字符串是**三段式**，由 `.` 分隔：
+Pomelo 的路由字符串是**三段式**，由 `.` 分隔（`DecodeRoute` 要求恰好 3 段且非空）：
 
 ```
 room.room.login
@@ -82,19 +131,22 @@ room.room.login
 
 `DefaultDataRoute` 的处理逻辑：
 
-1. 如果 `route.NodeType()` 与当前节点类型相同 —— 消息投给本地 Actor，路径为 `<节点id>.<handle>.<sid>`
-2. 否则查发现服务，随机选一个该类型的节点，经 `ClusterLocalDataRoute` 通过 NATS 投递过去
+1. 如果 `route.NodeType()` 与当前节点类型相同 —— 投递到当前连接自己的 Agent Actor（`agent.AgentPath()`），路径为 `<节点id>.<sid>`
+2. 否则检查连接已绑定 uid，再从发现服务随机选一个该类型的节点，经 `ClusterLocalDataRoute` 发到目标节点
 
 ```go
-// 本地投递
+// 默认路由
+func DefaultDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message)
+
+// 投递到本节点指定 Actor 路径
 func LocalDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message, targetPath string)
 
-// 跨节点投递
+// 通过集群投递到其它节点（集群组件的 local subject）
 func ClusterLocalDataRoute(agent *Agent, route *pmessage.Route, msg *pmessage.Message, nodeID, targetPath string) error
 ```
 
 ::: warning 版本变化
-从 **v1.6.8** 起，pomelo 的 `DefaultDataRoute`、`LocalDataRoute`、`ClusterLocalDataRoute` 都**移除了 `session` 参数** —— session 现在从 `agent.NewSession(msg.ID)` 内部构造。
+从 **v1.6.8** 起，pomelo 的 `DefaultDataRoute`、`LocalDataRoute`、`ClusterLocalDataRoute` 都**移除了 `session` 参数** —— session 在函数内部用 `agent.NewSession(msg.ID)` 构造。v1.8.x 起默认路由的本地目标改为 `agent.AgentPath()`（每连接 Agent Actor），不再有解析器 Actor / `<节点id>.user.<sid>` 子 Actor。
 :::
 
 ::: warning 两个协议的参数顺序不同
@@ -114,15 +166,17 @@ func DefaultDataRoute(agent *Agent, msg *Message, route *NodeRoute)
 ### 自定义路由
 
 ```go
-agentActor.SetOnDataRoute(func(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Message) {
-	if route.Method() == "login" {
-		// 登录消息投给三段式路径，每个连接一个子 Actor
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), agent.SID())
+gate.Command().SetOnDataRoute(func(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Message) {
+	session := agent.NewSession(msg.ID)
+
+	if msg.Route == "room.room.login" {
+		// 登录消息投给房间 Actor，路径：节点id.room
+		targetPath := cfacade.NewPath(agent.NodeID(), route.HandleName())
 		pomelo.LocalDataRoute(agent, route, msg, targetPath)
 		return
 	}
 
-	if !agent.IsBind() {
+	if !session.IsBind() {
 		agent.ResponseCode(session, ccode.SessionUIDNotBind, true)
 		return
 	}
@@ -135,22 +189,26 @@ agentActor.SetOnDataRoute(func(agent *pomelo.Agent, route *pmessage.Route, msg *
 
 ## Simple 协议
 
-Simple 是轻量协议，用 `MID` 直接匹配请求与响应，适合自研客户端。
+Simple 是轻量协议，用 `MID` 直接匹配请求与响应，适合自研客户端。它仍是「解析器 Actor + 每连接子 Actor」的模式：
+
+```go
+agentActor := simple.NewActor(app, "user") // 解析器本身是一个 Actor（agentActorID = "user"）
+```
 
 ### 报文结构
 
 包体 = **8 字节包头 + 包内容**：
 
-| 偏移 | 长度 | 字段 | 说明 |
-|------|------|------|------|
-| 0 | 4 字节 | `MID` | 消息 id，用于请求应答匹配 |
-| 4 | 4 字节 | `DataLen` | 内容长度 |
-| 8 | `DataLen` | `Data` | 包内容 |
+| 偏移 | 长度 | 字段 |
+|------|------|------|
+| 0 | 4 字节 | `MID`（uint32） |
+| 4 | 4 字节 | `DataLen`（uint32） |
+| 8 | `DataLen` | `Data` |
 
-字节序可配置，默认**大端**。
+字节序可通过 `SetEndian` 配置，默认**大端**。
 
-::: warning 4KB 上限
-simple 协议的 payload 上限是硬编码的 **4096 字节**，没有 setter。超过会返回 `PacketSizeExceed`。需要传大包请改用 pomelo 协议。
+::: tip 数据长度上限
+默认单条消息的数据上限是 **4096 字节**，可以通过 `SetMaxDataLength(size)` 调整（`0` 忽略）。超过上限返回 `PacketSizeExceed`。
 :::
 
 ### 使用方式
@@ -176,13 +234,14 @@ agentActor.AddNodeRoute(mid, &NodeRoute{
 
 | 方法 | 说明 |
 |------|------|
-| `AddConnector(conn)` | 挂载连接器 |
+| `AddConnector(conn)` | 挂载连接器（监听在连接器组件的 `OnRunning` 开始） |
 | `AddNodeRoute(mid, *NodeRoute)` | 注册 mid → 路由的映射，**参数是指针** |
 | `SetOnDataRoute(fn DataRouteFunc)` | 自定义数据路由 |
-| `SetHeartbeatTime(d)` | 心跳间隔 |
-| `SetWriteBacklog(n)` | 写缓冲队列长度 |
+| `SetHeartbeatTime(d)` | 心跳间隔（大于 1 秒才生效，默认 60s） |
+| `SetWriteBacklog(n)` | 写缓冲队列长度（`>0` 生效，默认 64） |
+| `SetMaxDataLength(size)` | 单条消息数据长度上限（`>0` 生效，默认 4096） |
 | `SetEndian(order)` | 字节序，默认大端 |
-| `SetOnNewAgent(fn)` | 新连接建立回调 |
+| `SetOnNewAgent(fn)` | 新连接建立回调（可在回调里创建每连接子 Actor） |
 
 ### 路由函数的 session 差异
 
@@ -198,7 +257,7 @@ func LocalDataRoute(agent *Agent, session *cproto.Session, msg *Message, nodeRou
 func ClusterLocalDataRoute(agent *Agent, session *cproto.Session, msg *Message, nodeRoute *NodeRoute, nodeID, targetPath string) error
 ```
 
-自定义路由时如果直接调用这两个函数，注意按对应协议的签名传参——simple 需要自己先构造 `session := agent.NewSession(msg.MID)`。
+自定义路由时如果直接调用这两个函数，注意按对应协议的签名传参——simple 中 `DefaultDataRoute` 会先构造 `session := agent.NewSession(msg.MID)`；默认本地目标路径是 `NewChildPath(nodeID, route.ActorID, session.Sid)`。
 
 ## 消息序列化
 
@@ -212,13 +271,23 @@ func ClusterLocalDataRoute(agent *Agent, session *cproto.Session, msg *Message, 
 ```go
 import cserializer "github.com/cherry-game/cherry/net/serializer"
 
-// 网页调试用 JSON（默认是 protobuf）
+// 网页调试用 JSON（默认是 protobuf），必须在 Startup 之前设置
 app.SetSerializer(cserializer.NewJSON())
 ```
 
 ## 跨节点报文
 
-节点之间的 Actor 消息由框架序列化成 `ClusterPacket` 传输：
+节点之间的 Actor 消息由 `cfacade.IMessageCodec` 编解码，默认实现是 `net/message/codec` 的 `ProtobufCodec`（使用 `ClusterPacket` 传输）：
+
+```go
+type IMessageCodec interface {
+	Name() string
+	Marshal(msg *Message) ([]byte, error)
+	Unmarshal(data []byte, msg *Message) error
+}
+```
+
+`ClusterPacket` 字段：
 
 | 字段 | 说明 |
 |------|------|
@@ -229,4 +298,4 @@ app.SetSerializer(cserializer.NewJSON())
 | `argBytes` | 序列化后的参数 |
 | `session` | 会话数据 |
 
-这部分业务代码无需感知，由 [集群组件](/core/cluster) 自动处理。
+集群组件（`net/cluster`）提供 `SetMessageCodec(codec)` 可在 `Init` 前替换默认编解码器；否则业务代码无需感知。`Message` 对象本身由 GC 管理（没有对象池，也不需要 `Recycle()`）。

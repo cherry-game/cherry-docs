@@ -43,6 +43,11 @@ import ccode "github.com/cherry-game/cherry/code"
 | 35 | `ActorNotFound` | Actor 未找到 |
 | 36 | `ActorInvokeRemoteError` | 远程 invoke 失败 |
 | 37 | `ActorResponseIsError` | 响应是 error |
+| 38 | `ActorChildCallParent` | 子 Actor 不能同步调用父 Actor |
+| 39 | `ActorMessageIsNil` | 消息为 nil |
+| 40 | `ActorStopped` | Actor 正在停止或已停止 |
+| 41 | `ActorSystemStopped` | Actor 系统已停止 |
+| 42 | `ActorForbiddenCreateChild` | 不允许创建子 Actor（如子 Actor 创建孙 Actor） |
 
 判定辅助函数：
 
@@ -64,7 +69,7 @@ if ccode.IsFail(code) {
 
 ### 业务状态码
 
-业务码由你自己定义，和框架码**不重叠**即可（框架占用 0–37）。示例项目把业务码放在 `internal/code`：
+业务码由你自己定义，和框架码**不重叠**即可（框架占用 0–42）。示例项目把业务码放在 `internal/code`：
 
 ```go
 const (
@@ -141,11 +146,12 @@ func (a *Agent) ResponseCode(session *cproto.Session, statusCode int32, isError 
 框架在 pomelo 层做分流：`OK` 走正常响应，非 `OK` 会把状态码塞进响应的 `Code` 字段并标记为错误：
 
 ```go
-func (p *Actor) response(rsp *cproto.PomeloResponse) {
+// pomelo.AgentActor 的 response 处理（默认已注册到 response 函数名）
+func (p *AgentActor) response(rsp *cproto.PomeloResponse) {
 	if ccode.IsOK(rsp.Code) {
-		agent.ResponseMID(rsp.Mid, rsp.Data, false)
+		p.agent.ResponseMID(rsp.Mid, rsp.Data, false)
 	} else {
-		agent.ResponseMID(rsp.Mid, &cproto.Response{Code: rsp.Code}, true)
+		p.agent.ResponseMID(rsp.Mid, &cproto.Response{Code: rsp.Code}, true)
 	}
 }
 ```
@@ -184,13 +190,14 @@ import cerr "github.com/cherry-game/cherry/error"
 
 ### 构造错误
 
-只有四个函数：
+基础构造函数：
 
 ```go
 func Error(text string) error                              // 同 errors.New
-func Errorf(format string, a ...interface{}) error         // 格式化
+func Errorf(format string, a ...interface{}) error         // 格式化，支持 %w
 func Wrap(err error, text string) error                    // 包装，产物形如 err:<err>, text:<text>
 func Wrapf(err error, format string, a ...interface{}) error
+func NewCodeError(text string, code int32) error           // 携带远端响应状态码的 *CodeError
 ```
 
 ::: warning 没有 cerr.New
@@ -203,16 +210,19 @@ return cerr.Errorf("节点 %s 未找到", nodeID)
 return cerr.Wrap(err, "读取配表失败")
 ```
 
-### 预定义错误
+### 常量错误（用 errors.Is 判断）
 
-框架把常用的错误做成了可直接比较的哨兵值，按类别分组：
+框架把无参数的常用错误定义为常量哨兵值：
 
-**路由**
+**路由 / 消息**
 
 | 变量 | 含义 |
 |------|------|
 | `RouteFieldCantEmpty` | 路由字段为空 |
-| `RouteInvalid` | 路由格式非法 |
+| `RouteInvalid` | 路由格式非法（段数不为 3 等） |
+| `MessageWrongType` | 消息类型错误 |
+| `MessageInvalid` | 消息非法 |
+| `MessageRouteNotFound` | 路由未在字典中找到 |
 
 **数据包**
 
@@ -222,35 +232,13 @@ return cerr.Wrap(err, "读取配表失败")
 | `PacketSizeExceed` | 包大小超限 |
 | `PacketConnectClosed` | 连接已关闭 |
 | `PacketInvalidHeader` | 包头非法 |
-| `PacketMsgSmallerThanExpected` | 消息长度小于预期 |
+| `PacketMsgSmallerThanExpected` | 收到的数据少于预期 |
 
-**消息**
-
-| 变量 | 含义 |
-|------|------|
-| `MessageWrongType` | 消息类型错误 |
-| `MessageInvalid` | 消息非法 |
-| `MessageRouteNotFound` | 路由未找到 |
-
-**集群**
+**Actor / 其它**
 
 | 变量 | 含义 |
 |------|------|
-| `ClusterClientIsStop` | 集群客户端已停止 |
-| `ClusterRequestTimeout` | 集群请求超时 |
-| `ClusterPacketMarshalFail` | 集群包序列化失败 |
-| `ClusterPacketUnmarshalFail` | 集群包反序列化失败 |
-| `ClusterPublishFail` | 发布失败 |
-| `ClusterRequestFail` | 请求失败 |
-| `ClusterNodeTypeIsNil` | 节点类型为空 |
-| `ClusterNodeTypeMemberNotFound` | 该类型下无成员 |
-
-**其他**
-
-| 变量 | 含义 |
-|------|------|
-| `DiscoveryNotFoundNode` | 发现服务找不到节点 |
-| `ActorPathError` | Actor 路径错误 |
+| `ActorInvokeFuncNotFound` | Actor 处理函数不存在（`On*InvokeError` 回调会收到） |
 | `FuncIsNil` / `FuncTypeError` | 反射调用相关 |
 | `ProtobufWrongValueType` | protobuf 值类型错误 |
 
@@ -260,6 +248,43 @@ return cerr.Wrap(err, "读取配表失败")
 if errors.Is(err, cerr.PacketSizeExceed) {
 	clog.Warn("客户端发来的包超限")
 }
+```
+
+### 类型化错误（用 errors.As 判断）
+
+`v1.8.x` 起集群、Actor 调用失败等改为**类型化错误**，携带上下文并支持 `Unwrap`：
+
+| 类型 | 关键字段 / 含义 |
+|------|-----------------|
+| `*ActorPathError` | Actor 路径非法 |
+| `*ActorCallTargetIsNilError` | Call 目标路径为空 |
+| `*ActorCallFuncNameEmptyError` | Call 函数名为空 |
+| `*ActorInvokeAppNilError` | 处理函数执行时 Application 为 nil |
+| `*ActorInvokeEncodeArgsError` | 参数解码失败 / 参数越界 / Args 不是字节（`Unwrap` 暴露底层错误） |
+| `*ActorInvokePanicError` | 处理函数 panic（`Value` 为恢复值） |
+| `*ClusterNodeNotFoundError` | 发现服务找不到目标节点 |
+| `*ClusterNodeTypeIsNilError` | 目标节点类型为空 |
+| `*ClusterNodeTypeNotFoundError` | 该节点类型下无成员 |
+| `*ClusterMarshalError` / `*ClusterUnmarshalError` | 集群包序列化 / 反序列化失败 |
+| `*ClusterPublishError` / `*ClusterRequestError` | 发布 / 请求失败（`Unwrap` 暴露底层 NATS 错误） |
+| `*CodeError` | 携带远端状态码（`Code`）— `CallWait` 跨节点返回失败时保留状态码 |
+| `*NATSConnNilError` / `*NATSReplySubjectEmptyError` / `*NATSSubscribeError` / `*NATSPublishError` / `*NATSRequestError` / `*NATSRequestTimeoutError` | NATS 连接与请求相关底层错误 |
+
+```go
+var nodeErr *cerr.ClusterNodeNotFoundError
+if errors.As(err, &nodeErr) {
+	clog.Warnf("节点未找到: %s", nodeErr.NodeID)
+}
+
+var codeErr *cerr.CodeError
+if errors.As(err, &codeErr) {
+	// 远端返回的业务/框架状态码
+	_ = codeErr.Code
+}
+
+// Actor invoke 错误回调里的判断
+var panicErr *cerr.ActorInvokePanicError
+if errors.As(err, &panicErr) { ... }
 ```
 
 ## 排查建议

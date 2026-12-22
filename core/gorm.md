@@ -4,6 +4,8 @@
 
 ## 安装
 
+当前组件版本 **v1.8.1**（依赖 cherry v1.8.1、Go >= 1.26）。
+
 ```bash
 go get github.com/cherry-game/components/gorm@latest
 ```
@@ -71,7 +73,7 @@ gorm 需要**两处配置配合**才能生效，缺一不可：
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `db_id` | string | — | 逻辑库 id，**必填**，与 `db_id_list` 的值匹配 |
-| `enable` | bool | `true` | 为 `false` 时**直接 panic** |
+| `enable` | bool | `true` | 被本节点 `db_id_list` 选中且为 `false` 时**直接 panic** |
 | `dsn` | string | `""` | 为空时用内置模板拼接 |
 | `db_name` | string | — | 库名 |
 | `host` | string | — | 形如 `127.0.0.1:3306` |

@@ -6,7 +6,7 @@
 
 按顺序完成环境准备：
 
-1. [安装 Go](/guides/install-go)（>= 1.24）
+1. [安装 Go](/guides/install-go)（>= 1.26）
 2. [安装开发工具](/guides/install-ide)
 3. [安装 NATS](/guides/install-nats) —— 只有集群模式需要；下面的例子先用单机模式，可以跳过
 
@@ -200,29 +200,37 @@ func main() {
 	// 默认序列化是 protobuf，网页调试用 JSON 更方便
 	app.SetSerializer(cserializer.NewJSON())
 
-	// 创建 Pomelo 解析器，挂一个 WebSocket 连接器
-	agentActor := pomelo.NewActor("user")
-	agentActor.AddConnector(cconnector.NewWS(":34590"))
+	// v1.8.x：用 pomelo.NewGate(app) 创建前端解析器，挂一个 WebSocket 连接器
+	gate := pomelo.NewGate(app)
 
-	agentActor.SetOnNewAgent(func(newAgent *pomelo.Agent) {
-		newAgent.AddOnClose(func(agent *pomelo.Agent) {
-			if !agent.IsBind() {
-				return // 没登录过的连接不用通知业务
+	// 协议参数在 Gate.Load()（启动时自动调用）之前通过 Command 配置
+	gate.Command().SetHeartbeat(60 * time.Second) // 心跳间隔，默认 60s
+	gate.Command().SetOnDataRoute(onDataRoute)    // 设置数据路由
+
+	// 每条连接会创建一个独立的 Agent Actor（actorID = sid，路径 节点id.sid）
+	// 需要断线回调或自定义每连接 Actor 时，用 SetNewAgentFunc 注入工厂：
+	// 工厂在 agent.Run() 之前同步调用，是注册 Agent.AddOnClose 的正确时机
+	gate.SetNewAgentFunc(func(agent *pomelo.Agent) cfacade.IActorHandler {
+		agent.AddOnClose(func(agent *pomelo.Agent) {
+			if agent.IsBind() {
+				clog.Infof("[uid = %d] disconnected", agent.UID())
 			}
-			clog.Infof("[uid = %d] disconnected", agent.UID())
 		})
+		return pomelo.NewAgentActor(agent) // 默认 AgentActor 已处理 response/push/kick
 	})
 
-	// 设置数据路由
-	agentActor.SetOnDataRoute(onDataRoute)
-
-	app.SetNetParser(agentActor)
+	gate.AddConnector(cconnector.NewWS(":34590"))
+	app.SetNetParser(gate)
 
 	app.AddActors(&ActorHello{}, &ActorRoom{})
 
 	app.Startup()
 }
 ```
+
+::: tip v1.8.x 前端变化
+旧版的 `pomelo.NewActor("user")` 已移除，解析器改为 `pomelo.NewGate(app)`；配置方法从解析器 Actor 移到了 `gate.Command()`，新连接回调从 `SetOnNewAgent` 改为 `gate.SetNewAgentFunc(...)`。详见[网络数据包](/core/net-packet)。
+:::
 
 ### 写路由函数
 
@@ -232,7 +240,7 @@ func onDataRoute(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Messa
 
 	// 登录消息允许未绑定 uid
 	if msg.Route == "room.room.login" {
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), session.Sid)
+		targetPath := cfacade.NewPath(agent.NodeID(), route.HandleName())
 		pomelo.LocalDataRoute(agent, route, msg, targetPath)
 		return
 	}
@@ -298,6 +306,10 @@ app := cherry.Configure(
 ```
 
 框架会自动注册集群组件与发现服务组件。之后跨节点调用就是透明的——`Call` / `CallWait` 会根据目标路径自动选择本地投递还是经 NATS 转发。
+
+::: tip nats 发现模式需要 master 节点
+`discovery.mode = "nats"` 时，`cluster.nats.master_node_id` 指定的节点作为发现服务的 server，**必须先启动**（其余节点是 client，会自动重试注册）。该节点的 `node_id` 必须与配置中的 `master_node_id` 一致。
+:::
 
 完整的多节点结构见 [多节点集群](/examples/demo-cluster)。
 

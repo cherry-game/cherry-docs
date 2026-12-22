@@ -84,8 +84,7 @@ app := cherry.Configure(
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `node_id` | string / array | 节点标识，支持三种匹配方式 |
-| `address` | string | 监听地址，如 `:10010`、`127.0.0.1:8081` |
-| `rpc_address` | string | 跨节点 RPC 地址 |
+| `address` | string | 监听地址，如 `:10010`、`127.0.0.1:8081`（前端节点使用；节点间通信走 NATS，不需要 RPC 地址） |
 | `__settings__` | object | 节点私有参数 |
 | `enabled` | bool | 是否启用 |
 
@@ -203,6 +202,7 @@ if natsConfig.LastError() != nil {
             "max_age": 7,
             "time_format": "2006-01-02 15:04:05.000",
             "print_caller": true,
+            "print_function": true,
             "rotation_time": 86400,
             "file_link_path": "./logs/game.log",
             "file_path_format": "./logs/%Y%m%d/game.log",
@@ -224,6 +224,7 @@ if natsConfig.LastError() != nil {
 | `rotation_time` | 文件切割周期，单位**秒**（上例为 1 天） |
 | `time_format` | 时间戳格式 |
 | `print_caller` | 是否在每行打印调用位置 |
+| `print_function` | 是否在每行打印调用函数名（默认 `true`，输出为短函数名） |
 | `file_link_path` | 指向当前日志文件的固定软链接名 |
 | `file_path_format` | 切割后的文件路径模板（strftime 语法） |
 | `include_stdout` / `include_stderr` | 额外挂载标准输出 / 标准错误 |

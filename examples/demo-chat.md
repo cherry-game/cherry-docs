@@ -11,7 +11,8 @@
 
 ## 要求
 
-- Go >= 1.24
+- Go >= 1.26
+- cherry v1.8.x、components v1.8.x
 
 ## 获取代码
 
@@ -58,7 +59,7 @@ Websocket connector listening at Address :34590
 ```
 demo_chat/
 ├── room/
-│   ├── main.go       入口：创建应用、注册解析器与 Actor
+│   ├── main.go       入口：创建应用、Gate、注册解析器与 Actor
 │   ├── actor_room.go 房间 Actor：维护用户列表、广播消息
 │   └── protocol.go   消息结构定义
 └── static/
@@ -70,10 +71,10 @@ demo_chat/
 以客户端发一条聊天内容为例，理解这张图就理解了 Cherry 的主干：
 
 ```
-浏览器                    解析器 Actor (user)              房间 Actor (room)
+浏览器                     Gate(协议前端)                   房间 Actor (room)
   │                             │                              │
-  │── ws 连接 ─────────────────▶│  建 Agent
-  │                             │  并建一条以 sid 为名的子 actor  │
+  │── ws 连接 ─────────────────▶│  建 Agent + 独立 Agent Actor │
+  │                             │  (actorID = sid, 路径 room-1.<sid>)
   │                             │                              │
   │── request room.room.login ─▶│                              │
   │                             │── onDataRoute 路由 ──────────▶│ login()
@@ -86,13 +87,17 @@ demo_chat/
   │                             │                              │  扣余额
   │◀── push onMessage ──────────│◀──── broadcast 给所有人 ──────│
   │◀── push onBalance ──────────│◀──── 只回给发消息的人 ────────│
+  │                             │                              │
+  │── 断开连接 ─────────────────▶│  Agent 关闭 → 触发 onClose   │
+  │                             │  自投递 closeAgent → Exit()  │
 ```
 
 注意几个关键点：
 
-1. **客户端连接本身也是一个 Actor**。`pomelo.NewActor("user")` 创建的就是它，每条连接还会以 sid 为名建一个子 actor。
-2. **消息先到解析器，再被路由到业务 Actor**。解析器不处理业务，只负责编解码和分发。
-3. **响应和推送是两回事**，见下面[Response 与 Push](#response-与-push)一节。
+1. **每条客户端连接对应一个独立的 Agent Actor**（v1.8.x 起）。`pomelo.Gate` 不再是 Actor，也不再存在旧版 `room-1.user.<sid>` 这样的子 Actor；连接 Actor 的 actorID 是 `sid`，路径是 `room-1.<sid>`。
+2. **消息先到 Gate，再被路由到业务 Actor**。Gate 不处理业务，只负责编解码和分发。
+3. **连接关闭后，连接 Actor 的退出由业务负责**：在 `SetNewAgentFunc` 的工厂函数里注册 `Agent.AddOnClose`，断线时向 Actor 自投递消息，由 Actor 串行清理并调用 `Exit()`。
+4. **响应和推送是两回事**，见下面[Response 与 Push](#response-与-push)一节。
 
 ## 协议一览
 
@@ -125,22 +130,31 @@ func main() {
 	// 默认序列化是 protobuf，这里改用 json 方便网页调试
 	app.SetSerializer(cserializer.NewJSON())
 
-	// 创建 pomelo 解析器
-	agentActor := pomelo.NewActor("user")
-	agentActor.AddConnector(cconnector.NewWS(":34590"))
+	// v1.8.x：调整 ActorSystem 的全局参数（可选，必须在 Startup 之前）
+	app.SetActorOptions(
+		cactor.WithCallTimeout(5*time.Second), // CallWait 等待回复的超时
+		cactor.WithExecutionTimeout(200),      // 单条消息处理超过该毫秒数时打告警日志
+	)
 
-	agentActor.SetOnNewAgent(func(newAgent *pomelo.Agent) {
-		newAgent.AddOnClose(func(agent *pomelo.Agent) {
-			if !agent.IsBind() {
-				return
-			}
-			// 通知 room actor 有玩家断开
-			agentActor.Call(".room", "exit", &Int64{Value: agent.UID()})
-		})
+	// v1.8.x：创建 pomelo 前端（旧版 pomelo.NewActor("user") 已移除）
+	gate := pomelo.NewGate(app)
+
+	// 协议参数在 Gate.Load()（启动时自动调用）之前配置完成
+	gate.Command().SetHeartbeat(60 * time.Second) // 心跳间隔，握手时下发给客户端
+	gate.Command().SetWriteBacklog(64)            // 写缓冲积压的待发消息数量
+	gate.Command().SetReadMaxPacketSize(1 << 20)  // 读包上限，默认 16MB
+	gate.Command().SetWriteMaxPacketSize(1 << 20) // 写包上限，默认 16MB
+	gate.Command().SetOnDataRoute(onDataRoute)    // 数据路由函数
+
+	gate.AddConnector(cconnector.NewWS(":34590"))
+
+	// 自定义“每连接 Actor”工厂：工厂函数在 agent.Run() 之前同步调用，
+	// 是注册 Agent.AddOnClose 的正确时机
+	gate.SetNewAgentFunc(func(agent *pomelo.Agent) cfacade.IActorHandler {
+		return newAgentActor(agent)
 	})
 
-	agentActor.SetOnDataRoute(onDataRoute)
-	app.SetNetParser(agentActor)
+	app.SetNetParser(gate)
 
 	app.AddActors(&actorRoom{})
 
@@ -160,7 +174,7 @@ func main() {
 | `nodeMode` | `cherry.Standalone` 或 `cherry.Cluster` |
 
 ::: tip 路径里的「.room」是什么意思
-`agentActor.Call(".room", "exit", req)` 的 `.room` 是 Actor 路径，**点号前面为空表示「本节点」**。
+`p.Call(".room", "exit", req)` 的 `.room` 是 Actor 路径，**点号前面为空表示「本节点」**。
 
 完整写法的路径是 `room-1.room`（`节点id.ActorID`）。用 `.room` 可以避免硬编码节点 id。
 :::
@@ -180,10 +194,9 @@ func onDataRoute(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Messa
 	// session 是「这一条消息的快照」，不是长连接的状态
 	session := agent.NewSession(msg.ID)
 
-	// 登录是唯一允许未绑定 uid 的消息
+	// 登录消息是唯一允许未绑定 uid 的消息
 	if msg.Route == "room.room.login" {
-		// 三段式路径：给这个连接对应的子 Actor
-		targetPath := cfacade.NewChildPath(agent.NodeID(), route.HandleName(), session.Sid)
+		targetPath := cfacade.NewPath(agent.NodeID(), route.HandleName())
 		pomelo.LocalDataRoute(agent, route, msg, targetPath)
 		return
 	}
@@ -202,10 +215,50 @@ func onDataRoute(agent *pomelo.Agent, route *pmessage.Route, msg *pmessage.Messa
 路由的第三段（`login`）最终会作为 `message.FuncName`，匹配到 Actor 里注册的 `p.Local().Register("login", p.login)`。
 
 ::: tip session 是每消息新建的
-从 v1.6.x 起，每条消息都会通过 `agent.NewSession(msg.ID)` 新建一个 session 快照，里面带着这条连接的 `sid` / `uid` 和连接上暂存的键值对。这样做的原因是连接的读写发生在多个 goroutine 上，每消息一份快照可以避免并发读写同一份数据。
+每条消息都会通过 `agent.NewSession(msg.ID)` 新建一个 session 快照，里面带着这条连接的 `sid` / `uid` / `agentPath` 和连接上暂存的键值对。这样做的原因是连接的读写发生在多个 goroutine 上，每消息一份快照可以避免并发读写同一份数据。
 
 也正因为如此，**从 v1.6.8 开始 `LocalDataRoute` 不再接收 session 参数**——由函数内部按 msg 构建。
 :::
+
+## 连接 Actor 与断线清理
+
+`gate.SetNewAgentFunc` 返回的工厂创建了本示例的“每连接 Actor”：
+
+```go
+type agentActor struct {
+	pomelo.AgentActor // 默认已注册 response / push / kick 三个下发 handler
+}
+
+func newAgentActor(agent *pomelo.Agent) *agentActor {
+	a := &agentActor{
+		AgentActor: *pomelo.NewAgentActor(agent),
+	}
+	// AddOnClose 只能在 agent 启动之前（工厂函数内）注册
+	agent.AddOnClose(a.onClose)
+	return a
+}
+
+func (p *agentActor) OnInit() {
+	p.AgentActor.OnInit() // 保留默认的 response / push / kick
+	p.Remote().Register("closeAgent", p.closeAgent)
+}
+
+// 运行在连接的写协程上：只做投递，不直接读写 Actor 字段
+func (p *agentActor) onClose(_ *pomelo.Agent) {
+	if ccode.IsFail(p.Call(p.PathString(), "closeAgent", nil)) {
+		p.Exit()
+	}
+}
+
+// 运行在本 Actor 的 goroutine 上：清理业务状态并退出
+func (p *agentActor) closeAgent() {
+	agent := p.Agent()
+	if agent.IsBind() {
+		p.Call(".room", "exit", &Int64{Value: agent.UID()})
+	}
+	p.Exit()
+}
+```
 
 ## 房间 Actor 详解
 
@@ -232,72 +285,34 @@ func (p *actorRoom) AliasID() string {
 }
 ```
 
-`AliasID()` 的返回值就是 Actor 路径的第二段。客户端路由里的 `room.room.login` 第二段是 `room`，指的就是这个。
-
-嵌入 `cactor.Base` 后自动获得 `Local()` / `Remote()` / `Event()` / `Timer()` / `Child()` 等能力，只需按需覆写生命周期方法。
-
-### OnInit：注册处理函数
+### OnInit：注册处理函数与定时器
 
 ```go
 func (p *actorRoom) OnInit() {
 	p.userMap = make(map[int64]*User)
 
-	p.Local().Register("login", p.login)              // 客户端消息走 Local
+	// 客户端消息走 Local 队列：处理函数签名 func(session *cproto.Session, req *T)
+	p.Local().Register("login", p.login)
 	p.Local().Register("syncMessage", p.syncMessage)
 
-	p.Remote().Register("exit", p.exit)               // 被 Call 调用走 Remote
+	// 被 Call / CallWait 调用走 Remote 队列：处理函数签名 func(req *T)
+	p.Remote().Register("exit", p.exit)
+
+	// 每 60 秒输出一次在线人数（回调在本 Actor 的 goroutine 上执行）
+	p.Timer().Add(60*time.Second, p.reportOnline)
 }
 ```
 
-::: warning 最容易踩的坑：Local 和 Remote 的区别不是「距离」
-`Local()` 收的是**客户端消息被路由过来**的请求（走 `PostLocal`）；
-`Remote()` 收的是**其它 Actor 用 `Call` / `CallWait` 调用**的请求（走 `PostRemote`）。
+处理函数签名的约定：
 
-**即使是发给同一个节点的 `Call`，走的也是 Remote。**
+| 队列 | 签名 | 参数来源 |
+|------|------|----------|
+| Local | `func(session *cproto.Session, req *T)` | 第一个参数是会话快照，第二个是客户端参数结构体（框架按序列化器反序列化） |
+| Remote | `func(req *T)` 或 `func()` | 调用方 `Call` / `CallWait` 传入的参数；可声明任意业务返回值（`(data, int32)` 或 `int32` 状态码） |
 
-所以 `main.go` 里 `agentActor.Call(".room", "exit", req)` 注册在 `p.Remote()` 上，而客户端来的 `login` 注册在 `p.Local()` 上。
-
-两端对不上时**不会报错**，只会「消息发出去了但没人处理」。排查这类问题优先看这里。
+::: tip 两种队列来源不同
+`Local()` 收的是客户端消息被路由过来的请求（`PostLocal`）；`Remote()` 收的是其它 Actor 用 `Call` / `CallWait` 调用的请求（`PostRemote`）。**即使是发给同一个节点的 Call，走的也是 Remote**。注册到错误的队列不会报错，只会「消息发出去了但没人处理」。
 :::
-
-### OnLocalReceived：控制是否转发给子 Actor
-
-```go
-func (*actorRoom) OnLocalReceived(_ *cfacade.Message) (bool, bool) {
-	return false, true
-}
-```
-
-两个返回值的含义是 `(next, invoke)`：
-
-| 返回值 | 含义 |
-|--------|------|
-| `invoke = true` | 在本 Actor 上**立即调用**注册的处理函数 |
-| `next = true` | 继续往下走，按路径决定是否转发给子 Actor |
-
-这里返回 `(false, true)` = 「自己处理，不往下转发」。因为聊天室的登录和发言都由房间统一处理，不需要每条连接一个子 Actor。
-
-### 消息处理函数的签名约定
-
-```go
-func (p *actorRoom) xxx(session *cproto.Session, req *SomeStruct)
-```
-
-| 参数 | 说明 |
-|------|------|
-| 第一个（可选） | `*cproto.Session`，会话上下文，框架自动注入 |
-| 第二个（可选） | 客户端发来的数据体，框架反序列化后注入 |
-
-两个参数可以只要其中一个，也可以都要。**不必和调用方一一对应** —— 比如 `exit` 是被 `Call` 调用的，调用方只带了 uid，所以它只声明一个参数：
-
-```go
-func (p *actorRoom) exit(req *Int64) {
-	if req.Value < 1 {
-		return
-	}
-	delete(p.userMap, req.Value)
-}
-```
 
 ### login：登录与绑定 uid
 
@@ -332,14 +347,15 @@ func (p *actorRoom) login(session *cproto.Session, req *LoginRequest) {
 }
 ```
 
-**Agent 是什么**：一条客户端连接在服务端的代表，由 pomelo 解析器管理。可以理解成「能往回推消息、能踢人下线」的那一端。
+**Agent 是什么**：一条客户端连接在服务端的代表，由 pomelo 的 `Gate` 创建并管理。可以理解成「能往回推消息、能踢人下线」的那一端。
 
 | 方法 | 用途 |
 |------|------|
 | `pomelo.GetAgentWithSID(sid)` | 按连接 id 找 Agent |
 | `pomelo.GetAgentWithUID(uid)` | 按绑定的 uid 找 Agent |
-| `agent.Bind(uid)` | 把 uid 绑定到这条连接 |
+| `agent.Bind(uid)` | 把 uid 绑定到这条连接（返回旧 Agent 与 error，可用于顶号） |
 | `agent.UID()` | 取绑定的 uid |
+| `pomelo.Bind(sid, uid)` | 按 sid 绑定 uid 并返回同 uid 的旧连接（跨网关/顶号写法见多节点示例） |
 
 ### syncMessage：发消息与扣余额
 
@@ -457,7 +473,7 @@ pomelo.on("onBalance", function (data) { /* 余额变化 */ });
 |--------|------------|
 | `newUID` 用内存自增 | 用数据库自增、Redis `INCR` 或[雪花算法](/advanced/extend#雪花-id-—-extend-snowflake) |
 | 用户数据只在内存 | 进程重启即丢失，应落库，见[接入数据库](/examples/demo-gorm) |
-| 只有一个房间 | 需要多房间时用 `room` 的子 Actor，每个房间一个实例 |
+| 只有一个房间 | 需要多房间时用子 Actor，每个房间一个实例 |
 | 没有断线重连 | 客户端需要处理重连与状态恢复 |
 | 没有鉴权 | 实际项目应有 token 校验，见[多节点集群](/examples/demo-cluster) |
 

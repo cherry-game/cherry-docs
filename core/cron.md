@@ -4,6 +4,8 @@
 
 ## 安装
 
+当前组件版本 **v1.8.1**（依赖 cherry v1.8.1、Go >= 1.26）。
+
 ```bash
 go get github.com/cherry-game/components/cron@latest
 ```
@@ -37,7 +39,7 @@ func main() {
 app.Register(cherryCron.New(cron.WithChain(cron.SkipIfStillRunning(nil))))
 ```
 
-默认实例已经带上了 `WithSeconds()`（支持秒级表达式）和 panic 恢复。
+不传选项时，默认实例带上了 `WithSeconds()`（支持 6 段秒级表达式）和 panic 恢复（`cron.Recover`）。一旦传入自定义 `opts`，就完全按你的选项创建——需要秒级表达式或 panic 恢复时要自己加上 `cron.WithSeconds()`、`cron.WithChain(cron.Recover(...))`。
 
 ## 添加定时任务
 
@@ -76,7 +78,7 @@ cherryCron.Schedule(mySchedule{}, myCronJob{})
 
 | 方法 | 说明 |
 |------|------|
-| `New(opts ...cron.Option) cfacade.IComponent` | 创建组件 |
+| `New(opts ...cron.Option) cfacade.IComponentHandler` | 创建组件（组件名 `cron_component`） |
 | `Init(opts ...cron.Option)` | 手工初始化（非组件方式时使用） |
 | `AddFunc(spec string, cmd func()) (cron.EntryID, error)` | 按 cron 表达式注册 |
 | `AddEveryDayFunc(cmd func(), hour, minutes, seconds int) (cron.EntryID, error)` | 每天固定时刻 |
