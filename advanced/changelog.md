@@ -2,6 +2,27 @@
 
 记录框架与组件的重要版本变化，最新版本在最前。升级时需要处理的破坏性变更详见[版本迁移指南](/advanced/migration)。
 
+## v1.8.2
+
+**框架 cherry v1.8.2**
+
+- **发现服务连接状态事件（接口扩展）**
+  - `IDiscovery` 新增 `OnConnect` / `OnDisconnect` / `OnReconnect` 三个监听注册方法，回调入参为 `IApplication`（`ConnectListener` / `DisconnectListener` / `ReconnectListener`），不携带断开原因
+  - 与具体后端无关的三态状态机 `never-connected → connected → disconnected`：只在状态真正变化时触发一次，首次 `OnConnect` 只触发一次、恢复触发 `OnReconnect`、重复上报去重；启动阶段未连上不触发 `OnDisconnect`，组件 `OnStop` 主动关闭也不触发断开事件
+  - 首次 `OnConnect` 在应用进入运行阶段后触发，业务应在组件 `Init` / `OnAfterInit` 中注册监听；不提供状态查询接口与注册时状态回放
+  - `default` 模式加载完成即视为已连接；`nats` server 以 NATS 连接为准；`nats` client 以注册成功（快照包含自己）为准，NATS 断开 / `server_offline` 视为断开，被踢（`kick`）视为终态断开
+  - `ComponentDefault` 新增通用连接事件层（`OnConnect` / `OnDisconnect` / `OnReconnect`）及供后端上报的 `NotifyConnected()` / `NotifyDisconnected()`；自定义发现后端直接实现接口时需补这三个方法，嵌入 `ComponentDefault` 自动继承
+  - etcd 组件内嵌 `ComponentDefault` 自动具备这三个方法，但当前版本尚未上报连接事实，etcd 模式下回调暂不触发
+- **集群组件合并 NATS 连接**
+  - `net/cluster` 原来 `publishConnect`（发送 / 请求 / 应答）与 `subscribeConnect`（订阅）两个连接合并为**单个**连接（连接名 `cluster`），`Close()` 只关闭这一个连接
+- **nats 连接钩子**
+  - `net/nats.Connect` 新增 `OnDisconnect(func(err error))` / `OnReconnect(func())` / `OnClosed(func())` 钩子，必须在 `Connect()` 之前注册；nats 发现服务借此感知 NATS 断开、重连与关闭
+- nats 发现服务在 `Init` 中先安装连接钩子再 `Connect()`，避免漏掉早期断开/重连事件；client 以 `registered` 变化驱动连接状态上报
+
+**组件 components v1.8.2**
+
+- cron / data-config / etcd / gin / gops / gorm / mongo 七个模块依赖升级到 cherry v1.8.2（`go mod tidy` 对齐间接依赖），无公开 API 变化
+
 ## v1.8.1
 
 **框架 cherry v1.8.1**
@@ -50,6 +71,7 @@
 
 | 框架 cherry | 组件 components（各模块 tag） | Go |
 |-------------|-------------------------------|----|
+| v1.8.2 | `<module>/v1.8.2` | 1.26 |
 | v1.8.1 | `<module>/v1.8.1` | 1.26 |
 | v1.8.0 | `<module>/v1.8.0` | 1.26 |
 | v1.7.3 | — | 1.24 |

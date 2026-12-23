@@ -13,7 +13,7 @@ grep "cherry-game/cherry " go.mod
 - **v1.3.x ~ v1.4.x** —— 主要改组件 import 路径和 API 改名
 - **v1.5.x ~ v1.6.x** —— 接口扩展与协议细节
 - **v1.7.x** —— pomelo 前端改为 Gate/AgentActor；Actor 内核重构；消息对象池移除
-- **v1.8.x** —— 组件生命周期重构、Go 1.26、移除 RpcAddress；当前最新为 **v1.8.1**
+- **v1.8.x** —— 组件生命周期重构、Go 1.26、移除 RpcAddress；当前最新为 **v1.8.2**
 :::
 
 ## 一、入口从全局函数改为 Builder（v1.3.0）
@@ -130,7 +130,7 @@ go mod tidy
 ```
 
 ::: tip 组件版本独立了
-迁出后组件按模块独立打 tag（如 `cron/v1.8.1`）。当前框架是 **v1.8.1**，组件各模块也都是 **v1.8.1**，各组件模块的 `go.mod` 依赖 `cherry v1.8.1`。
+迁出后组件按模块独立打 tag（如 `cron/v1.8.2`）。当前框架是 **v1.8.2**，组件各模块也都是 **v1.8.2**，各组件模块的 `go.mod` 依赖 `cherry v1.8.2`。
 :::
 
 ## 三、Go 版本要求提高
@@ -143,7 +143,7 @@ go mod tidy
 | **v1.8.0 起** | **Go 1.26**（`go.mod` 声明 `go 1.26.0`） |
 
 ::: tip etcd 组件已适配
-`components/etcd` 已与框架同步到 v1.8.1（`go.mod` 依赖 cherry v1.8.1），不再有「只能停在 v1.5.0」的限制；`etcd` 组件与其他组件一样要求 Go >= 1.26。详见 [etcd 组件](/core/etcd)。
+`components/etcd` 已与框架同步到 v1.8.2（`go.mod` 依赖 cherry v1.8.2），不再有「只能停在 v1.5.0」的限制；`etcd` 组件与其他组件一样要求 Go >= 1.26。详见 [etcd 组件](/core/etcd)。
 :::
 
 ## 四、v1.7.x / v1.8.0 破坏性变更
@@ -320,7 +320,15 @@ simple 解析器的签名**没跟着改**，它的 `LocalDataRoute` 仍然接收
 
 同属 v1.6.8 的相关变更：`Session` 结构拆出了带读写锁的 `SessionData`，`SetMID` / `GetMID` 从 map 改成了 proto 字段。这些是框架内部调整，业务代码一般不直接受影响。
 
-## 七、v1.8.1 行为变化（无 API 破坏）
+## 七、v1.8.2 变化（接口扩展，非破坏）
+
+- **`IDiscovery` 新增连接状态监听**：`OnConnect` / `OnDisconnect` / `OnReconnect`（回调入参为 `IApplication`），用于感知发现服务连通性变化，详见 [连接状态事件](/core/cluster#连接状态事件-v1-8-2)。老代码不受影响；**直接实现 `IDiscovery` / `IDiscoveryComponent` 的自定义发现后端需要补上这三个方法**（嵌入 `ComponentDefault` 可自动继承，并由后端在连接就绪 / 断开时调用 `NotifyConnected()` / `NotifyDisconnected()` 上报）
+- **集群组件合并 NATS 连接**：`net/cluster` 由 `publishConnect` + `subscribeConnect` 两个连接合并为单个 `cluster` 连接，只影响资源占用，对外 API 与 subject 格式不变
+- **`net/nats.Connect` 新增连接状态钩子**：`OnDisconnect(func(err error))` / `OnReconnect(func())` / `OnClosed(func())`，必须在 `Connect()` 之前注册
+- nats 发现服务连接事件行为：被踢（`kick`）的 client 视为终态断开（`OnDisconnect` 触发一次后不再重连）；组件 `OnStop` 主动关闭不触发断开事件
+- components 各模块（cron / data-config / etcd / gin / gops / gorm / mongo）依赖升级到 cherry v1.8.2，无公开 API 变化
+
+## 八、v1.8.1 行为变化（无 API 破坏）
 
 - **nats 发现协议重构**（详见 [通信 & 集群](/core/cluster#发现协议-v1-8-1)）：快照广播 + epoch/revision + 实例接管 kick + `server_offline` 通知；被踢的 client 会停止心跳、清空成员表并关闭 discovery 与 cluster 的 NATS 连接（进程不退出）
 - `net/cluster` 集群组件新增 `Close()` 方法，`OnStop()` 内部调用
@@ -331,7 +339,7 @@ simple 解析器的签名**没跟着改**，它的 `LocalDataRoute` 仍然接收
 - 依赖升级：`gorilla/websocket v1.5.3`、`klauspost/compress v1.20.2`
 - components 各模块（cron / data-config / etcd / gin / gops / gorm / mongo）依赖升级到 cherry v1.8.1，无公开 API 变化
 
-## 八、接口扩展（非破坏性）
+## 九、接口扩展（非破坏性）
 
 这些是**新增**方法，老代码不受影响，但自定义实现需要注意：
 
@@ -344,6 +352,7 @@ simple 解析器的签名**没跟着改**，它的 `LocalDataRoute` 仍然接收
 | v1.6.x | `IDiscovery.UpdateSetting()` / `UpdateSettings()` |
 | v1.8.0 | `IActorInvokeError` 回调、`IMessageCodec`、`AppBuilder.SetActorOptions`、`OnRunning` 生命周期钩子 |
 | v1.8.1 | `extend/string` 的 `ToBool` / `ToUint32` / `ToUint64` / `ToFloat32` / `ToFloat64` 系列 |
+| v1.8.2 | `IDiscovery.OnConnect()` / `OnDisconnect()` / `OnReconnect()`；`net/nats.Connect` 的 `OnDisconnect` / `OnReconnect` / `OnClosed` 钩子 |
 
 ::: warning 自定义实现要补方法
 如果你自己实现了 `IClusterComponent`、`IDiscoveryComponent` 或 `IComponentHandler`，框架接口变化后你的实现会编译不过。按报错补上对应方法即可。
@@ -354,7 +363,7 @@ simple 解析器的签名**没跟着改**，它的 `LocalDataRoute` 仍然接收
 按这个顺序做，每一步都能编译通过：
 
 1. **先升 Go 版本**到 1.26，避免后面被工具链问题干扰
-2. **替换组件 import 路径**（第二节），`go mod tidy`；组件版本对齐到 v1.8.1
+2. **替换组件 import 路径**（第二节），`go mod tidy`；组件版本对齐到 v1.8.2
 3. **改用 Builder 入口**（第一节），这一步工作量最大
 4. **改造组件基类与生命周期**（`ComponentBase` / `SetApp` / `OnRunning`）
 5. **改造前端接入**（`pomelo.NewGate` / `Gate.Command()` / `SetNewAgentFunc` / `AgentActor`）

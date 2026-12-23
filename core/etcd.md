@@ -4,7 +4,7 @@
 
 ## 安装
 
-当前组件版本 **v1.8.1**，依赖 cherry v1.8.1、Go >= 1.26。
+当前组件版本 **v1.8.2**，依赖 cherry v1.8.2、Go >= 1.26。
 
 ```bash
 go get github.com/cherry-game/components/etcd@latest
@@ -130,7 +130,11 @@ discovery.OnRemoveMember(func(member cfacade.IMember) {
 | `UpdateSetting(key, value string)` | 更新单个 setting 并同步到 etcd |
 | `UpdateSettings(setting map[string]string)` | 批量更新并同步 |
 
-成员查询、监听等方法继承自内嵌的 `ComponentDefault`：`Map`、`ListByType`、`Random`、`GetMember`、`OnAddMember`、`OnUpdateMember`、`OnRemoveMember`。
+成员查询、监听等方法继承自内嵌的 `ComponentDefault`：`Map`、`ListByType`、`Random`、`GetMember`、`OnAddMember`、`OnUpdateMember`、`OnRemoveMember`，以及 v1.8.2 新增的 `OnConnect` / `OnDisconnect` / `OnReconnect`。
+
+::: tip 连接状态事件
+etcd 组件内嵌 `ComponentDefault`，自动继承了 v1.8.2 新增的三个连接状态监听方法，接口上已满足 `IDiscovery`；但当前版本组件尚未上报连接事实，etcd 模式下 `OnConnect` / `OnDisconnect` / `OnReconnect` 回调暂不会触发。其他模式（`default` / `nats`）已支持，详见 [连接状态事件](/core/cluster#连接状态事件-v1-8-2)。
+:::
 
 ## 外部依赖
 
